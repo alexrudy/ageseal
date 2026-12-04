@@ -143,6 +143,7 @@ impl Identities {
 }
 
 /// Returns (secret key, public key).
+#[allow(deprecated)]
 pub fn generate_identity() -> (String, String) {
     let id = age::x25519::Identity::generate();
     (
@@ -155,6 +156,7 @@ pub fn validate_recipient(r: &str) -> Result<()> {
     parse_recipient(r).map(|_| ())
 }
 
+#[allow(deprecated)]
 fn parse_recipient(r: &str) -> Result<age::x25519::Recipient> {
     age::x25519::Recipient::from_str(r).map_err(|e| err(format!("invalid recipient {r:?}: {e}")))
 }
