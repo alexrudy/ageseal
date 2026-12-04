@@ -115,8 +115,8 @@ impl DataKey {
     }
 }
 
-/// The user's age X25519 identities (secret keys).
-pub struct Identities(Vec<age::x25519::Identity>);
+/// The user's age PQ identities (secret keys).
+pub struct Identities(Vec<age::pq::Identity>);
 
 impl Identities {
     /// Parse an age identity file: one AGE-SECRET-KEY-1... per line, `#` comments.
@@ -127,7 +127,7 @@ impl Identities {
             if line.is_empty() || line.starts_with('#') {
                 continue;
             }
-            let id = age::x25519::Identity::from_str(line)
+            let id = age::pq::Identity::from_str(line)
                 .map_err(|e| err(format!("identity line {}: {e}", n + 1)))?;
             ids.push(id);
         }
@@ -143,9 +143,8 @@ impl Identities {
 }
 
 /// Returns (secret key, public key).
-#[allow(deprecated)]
 pub fn generate_identity() -> (String, String) {
-    let id = age::x25519::Identity::generate();
+    let id = age::pq::Identity::generate();
     (
         id.to_string().expose_secret().to_string(),
         id.to_public().to_string(),
@@ -156,9 +155,8 @@ pub fn validate_recipient(r: &str) -> Result<()> {
     parse_recipient(r).map(|_| ())
 }
 
-#[allow(deprecated)]
-fn parse_recipient(r: &str) -> Result<age::x25519::Recipient> {
-    age::x25519::Recipient::from_str(r).map_err(|e| err(format!("invalid recipient {r:?}: {e}")))
+fn parse_recipient(r: &str) -> Result<age::pq::Recipient> {
+    age::pq::Recipient::from_str(r).map_err(|e| err(format!("invalid recipient {r:?}: {e}")))
 }
 
 #[cfg(test)]
