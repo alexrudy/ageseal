@@ -24,15 +24,25 @@ impl Doc for TomlDoc {
         };
         let bad = || err(format!("malformed [{META_TABLE}] table"));
         let t = item.as_table().ok_or_else(bad)?;
-        let recipients = t
-            .get("recipients")
-            .and_then(Item::as_array)
-            .ok_or_else(bad)?
-            .iter()
-            .map(|v| v.as_str().map(str::to_string).ok_or_else(bad))
-            .collect::<Result<Vec<_>>>()?;
-        let key = t.get("key").and_then(Item::as_str).ok_or_else(bad)?.to_string();
-        Ok(Some(Meta { recipients, key }))
+        let all = match t.get("mode") {
+            Some(v) if v.as_str() == Some("all") => true,
+            Some(_) => return Err(bad()),
+            None => false,
+        };
+        let sealed = match (t.get("recipients"), t.get("key")) {
+            (None, None) if all => None,
+            (Some(r), Some(k)) => Some(Sealed {
+                recipients: r
+                    .as_array()
+                    .ok_or_else(bad)?
+                    .iter()
+                    .map(|v| v.as_str().map(str::to_string).ok_or_else(bad))
+                    .collect::<Result<Vec<_>>>()?,
+                key: k.as_str().ok_or_else(bad)?.to_string(),
+            }),
+            _ => return Err(bad()),
+        };
+        Ok(Some(Meta { all, sealed }))
     }
 
     fn set_meta(&mut self, meta: Option<&Meta>) {
@@ -43,17 +53,6 @@ impl Doc for TomlDoc {
         if self.meta().ok().flatten().as_ref() == Some(m) {
             return; // unchanged: keep existing formatting
         }
-        // One recipient per line keeps recipient changes readable in diffs.
-        let mut arr = Array::new();
-        for r in &m.recipients {
-            arr.push(r.as_str());
-        }
-        for v in arr.iter_mut() {
-            v.decor_mut().set_prefix("\n  ");
-        }
-        arr.set_trailing_comma(true);
-        arr.set_trailing("\n");
-
         let item = self
             .0
             .as_table_mut()
@@ -63,8 +62,28 @@ impl Doc for TomlDoc {
             *item = toml_edit::table();
         }
         let t: &mut Table = item.as_table_mut().expect("just ensured table");
+        if m.all {
+            t.insert("mode", toml_edit::value("all"));
+        } else {
+            t.remove("mode");
+        }
+        let Some(sealed) = &m.sealed else {
+            t.remove("recipients");
+            t.remove("key");
+            return;
+        };
+        // One recipient per line keeps recipient changes readable in diffs.
+        let mut arr = Array::new();
+        for r in &sealed.recipients {
+            arr.push(r.as_str());
+        }
+        for v in arr.iter_mut() {
+            v.decor_mut().set_prefix("\n  ");
+        }
+        arr.set_trailing_comma(true);
+        arr.set_trailing("\n");
         t.insert("recipients", Item::Value(Value::Array(arr)));
-        t.insert("key", toml_edit::value(m.key.as_str()));
+        t.insert("key", toml_edit::value(sealed.key.as_str()));
     }
 
     fn visit_strings(&mut self, f: &mut Visitor) -> Result<()> {
@@ -174,8 +193,11 @@ mod tests {
     fn meta_roundtrip() {
         let mut d = TomlDoc::parse("a = \"b\"\n").unwrap();
         let m = Meta {
-            recipients: vec!["age1x".into(), "age1y".into()],
-            key: "Zm9v".into(),
+            all: false,
+            sealed: Some(Sealed {
+                recipients: vec!["age1x".into(), "age1y".into()],
+                key: "Zm9v".into(),
+            }),
         };
         d.set_meta(Some(&m));
         let mut d2 = TomlDoc::parse(&d.render()).unwrap();

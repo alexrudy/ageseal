@@ -88,21 +88,21 @@ fn env_roundtrip_and_stable_reencryption() {
     t.write(".env", PLAIN);
     assert_eq!(t.run("me", &["check", ".env"]).status.code(), Some(1));
 
-    t.ok("me", &["encrypt", "-i", ".env"]);
+    t.ok("me", &["encrypt", "--all", "-i", ".env"]);
     let sealed = t.read(".env");
     assert!(!sealed.contains("abc123") && !sealed.contains("localhost"));
     assert!(sealed.contains("# database") && sealed.contains("# prod"));
     t.ok("me", &["check", ".env"]);
 
     // Re-encrypting an unchanged file is byte-for-byte identical.
-    t.ok("me", &["encrypt", "-i", ".env"]);
+    t.ok("me", &["encrypt", "--all", "-i", ".env"]);
     assert_eq!(t.read(".env"), sealed);
 
     assert_eq!(t.ok("me", &["decrypt", ".env"]), PLAIN);
 
     // Adding a value changes exactly one line.
     t.write(".env", &format!("{sealed}NEW=val\n"));
-    t.ok("me", &["encrypt", "-i", ".env"]);
+    t.ok("me", &["encrypt", "--all", "-i", ".env"]);
     let after = t.read(".env");
     assert!(after.starts_with(&sealed));
     assert_eq!(after.lines().count(), sealed.lines().count() + 1);
@@ -117,7 +117,7 @@ fn tampering_and_moving_values_is_detected() {
     let t = Env::new("tamper");
     t.keygen("me");
     t.write(".env", "A=one\nB=two\n");
-    t.ok("me", &["encrypt", "-i", ".env"]);
+    t.ok("me", &["encrypt", "--all", "-i", ".env"]);
     let sealed = t.read(".env");
 
     let a = line(&sealed, "A=").strip_prefix("A=").unwrap();
@@ -150,27 +150,27 @@ fn recipients_and_rotation() {
     let me = t.keygen("me");
     let bob = t.keygen("bob");
     t.write(".env", "SECRET=s3cret\n");
-    t.ok("me", &["encrypt", "-i", ".env"]);
+    t.ok("me", &["encrypt", "--all", "-i", ".env"]);
     t.fails("bob", &["decrypt", ".env"]);
 
     // Adding bob only touches the metadata lines.
     let before = t.read(".env");
-    t.ok("me", &["encrypt", "-i", "-r", &me, "-r", &bob, ".env"]);
+    t.ok("me", &["encrypt", "--all", "-i", "-r", &me, "-r", &bob, ".env"]);
     let after = t.read(".env");
     assert_eq!(line(&before, "SECRET="), line(&after, "SECRET="));
     assert_eq!(t.ok("bob", &["decrypt", ".env"]), "SECRET=s3cret\n");
 
     // Removing bob without --rotate warns; with --rotate he's locked out.
-    let o = t.run("me", &["encrypt", "-i", "-r", &me, ".env"]);
+    let o = t.run("me", &["encrypt", "--all", "-i", "-r", &me, ".env"]);
     assert!(String::from_utf8_lossy(&o.stderr).contains("--rotate"));
-    t.ok("me", &["encrypt", "-i", "--rotate", ".env"]);
+    t.ok("me", &["encrypt", "--all", "-i", "--rotate", ".env"]);
     t.fails("bob", &["decrypt", ".env"]);
     assert_ne!(line(&after, "SECRET="), line(&t.read(".env"), "SECRET="));
     assert_eq!(t.ok("me", &["decrypt", ".env"]), "SECRET=s3cret\n");
 
     // Someone with only public keys can create a file for others.
     t.write("forbob.env", "X=1\n");
-    t.ok("nobody", &["encrypt", "-i", "-r", &bob, "forbob.env"]);
+    t.ok("nobody", &["encrypt", "--all", "-i", "-r", &bob, "forbob.env"]);
     assert_eq!(t.ok("bob", &["decrypt", "forbob.env"]), "X=1\n");
 }
 
@@ -179,7 +179,7 @@ fn edit_changes_only_edited_value() {
     let t = Env::new("edit");
     t.keygen("me");
     t.write(".env", "A=one\nB=two\n");
-    t.ok("me", &["encrypt", "-i", ".env"]);
+    t.ok("me", &["encrypt", "--all", "-i", ".env"]);
     let before = t.read(".env");
 
     let script = t.path("ed.sh");
@@ -210,11 +210,11 @@ fn toml_roundtrip() {
     t.keygen("me");
     let src = "# app config\nname = \"svc\"\nport = 8080 # not a string: stays plaintext\n\n[db]\npassword = \"hunter2\"\nreplicas = [\"r1\", \"r2\"]\n";
     t.write("cfg.toml", src);
-    t.ok("me", &["encrypt", "-i", "cfg.toml"]);
+    t.ok("me", &["encrypt", "--all", "-i", "cfg.toml"]);
     let sealed = t.read("cfg.toml");
     assert!(!sealed.contains("hunter2") && sealed.contains("port = 8080") && sealed.contains("# app config"));
     t.ok("me", &["check", "cfg.toml"]);
-    t.ok("me", &["encrypt", "-i", "cfg.toml"]);
+    t.ok("me", &["encrypt", "--all", "-i", "cfg.toml"]);
     assert_eq!(t.read("cfg.toml"), sealed);
     let plain = t.ok("me", &["decrypt", "cfg.toml"]);
     for want in [
@@ -227,6 +227,63 @@ fn toml_roundtrip() {
         assert!(plain.contains(want), "missing {want:?} in:\n{plain}");
     }
     assert!(!plain.contains("_ageseal"));
+}
+
+#[test]
+fn marked_values_roundtrip() {
+    for (file, src, plain) in [
+        (
+            ".env",
+            "HOST=localhost\nPASS=seal:hunter2\nODD=seal:seal:x\n",
+            "HOST=localhost\nPASS=hunter2\nODD=seal:x\n",
+        ),
+        (
+            "c.toml",
+            "host = \"localhost\"\npass = \"seal:hunter2\"\nodd = [\"seal:seal:x\"]\n",
+            "host = \"localhost\"\npass = \"hunter2\"\nodd = [\"seal:x\"]\n",
+        ),
+    ] {
+        let t = Env::new(&format!("marked-{file}"));
+        t.keygen("me");
+        t.write(file, src);
+        t.ok("me", &["encrypt", "-i", file]);
+        let sealed = t.read(file);
+        assert!(sealed.contains("localhost") && !sealed.contains("hunter2"));
+        t.ok("me", &["check", file]);
+        assert_eq!(t.ok("me", &["decrypt", file]).trim_start(), plain);
+
+        // In-place decryption keeps the markers, so it re-encrypts correctly.
+        t.ok("me", &["decrypt", "-i", file]);
+        assert_eq!(t.read(file).trim_start(), src);
+        t.ok("me", &["encrypt", "-i", file]);
+        assert!(!t.read(file).contains("hunter2"));
+    }
+}
+
+#[test]
+fn pending_markers_fail_check_and_are_stripped_by_exec() {
+    let t = Env::new("pending");
+    t.keygen("me");
+    t.write(".env", "A=seal:one\n");
+    assert_eq!(t.ok("me", &["exec", ".env", "--", "printenv", "A"]), "one\n");
+    t.ok("me", &["encrypt", "-i", ".env"]);
+    let sealed = t.read(".env");
+    t.write(".env", &format!("{sealed}B=seal:two\n"));
+    assert_eq!(t.run("me", &["check", ".env"]).status.code(), Some(1));
+    assert_eq!(t.ok("me", &["exec", ".env", "--", "printenv", "B"]), "two\n");
+}
+
+#[test]
+fn all_mode_survives_in_place_decryption() {
+    let t = Env::new("allmode");
+    t.keygen("me");
+    t.write(".env", "A=one\n");
+    t.ok("me", &["encrypt", "--all", "-i", ".env"]);
+    t.ok("me", &["decrypt", "-i", ".env"]);
+    assert_eq!(t.read(".env"), "# ageseal: mode=all\nA=one\n");
+    assert_eq!(t.run("me", &["check", ".env"]).status.code(), Some(1));
+    t.ok("me", &["encrypt", "-i", ".env"]);
+    assert!(!t.read(".env").contains("A=one"));
 }
 
 fn make_executable(p: &Path) {

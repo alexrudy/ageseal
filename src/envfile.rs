@@ -6,6 +6,7 @@
 //! not supported; write them as "line1\nline2".
 //!
 //! Metadata lives in comment lines at the top of the file:
+//!   # ageseal: mode=all          (only for files that encrypt every value)
 //!   # ageseal: recipient=age1...
 //!   # ageseal: key=<base64>
 
@@ -44,6 +45,7 @@ impl EnvDoc {
         let mut lines = Vec::new();
         let mut recipients = Vec::new();
         let mut key = None;
+        let mut all = false;
         let body = text.strip_suffix('\n').unwrap_or(text);
         if !text.is_empty() {
             for (n, raw) in body.split('\n').enumerate() {
@@ -57,6 +59,8 @@ impl EnvDoc {
                         if key.replace(k.trim().to_string()).is_some() {
                             return Err(err(format!("line {lineno}: duplicate ageseal key line")));
                         }
+                    } else if m == "mode=all" {
+                        all = true;
                     } else {
                         return Err(err(format!("line {lineno}: unknown ageseal metadata line")));
                     }
@@ -66,8 +70,11 @@ impl EnvDoc {
             }
         }
         let meta = match (key, recipients.is_empty()) {
-            (None, true) => None,
-            (Some(key), false) => Some(Meta { recipients, key }),
+            (None, true) => all.then_some(Meta { all, sealed: None }),
+            (Some(key), false) => Some(Meta {
+                all,
+                sealed: Some(Sealed { recipients, key }),
+            }),
             _ => return Err(err("incomplete ageseal metadata (need recipient and key lines)")),
         };
         Ok(Self {
@@ -117,10 +124,15 @@ impl Doc for EnvDoc {
     fn render(&self) -> String {
         let mut out: Vec<String> = Vec::new();
         if let Some(m) = &self.meta {
-            for r in &m.recipients {
-                out.push(format!("{META_PREFIX} recipient={r}"));
+            if m.all {
+                out.push(format!("{META_PREFIX} mode=all"));
             }
-            out.push(format!("{META_PREFIX} key={}", m.key));
+            if let Some(s) = &m.sealed {
+                for r in &s.recipients {
+                    out.push(format!("{META_PREFIX} recipient={r}"));
+                }
+                out.push(format!("{META_PREFIX} key={}", s.key));
+            }
         }
         for line in &self.lines {
             out.push(match line {
@@ -306,9 +318,12 @@ mod tests {
 
     #[test]
     fn meta_lines() {
-        let src = "# ageseal: recipient=age1a\n# ageseal: recipient=age1b\n# ageseal: key=K\nA=1\n";
+        let src = "# ageseal: mode=all\n# ageseal: recipient=age1a\n# ageseal: recipient=age1b\n# ageseal: key=K\nA=1\n";
         let d = EnvDoc::parse(src).unwrap();
-        assert_eq!(d.meta().unwrap().unwrap().recipients, ["age1a", "age1b"]);
+        assert_eq!(
+            d.meta().unwrap().unwrap().sealed.unwrap().recipients,
+            ["age1a", "age1b"]
+        );
         assert_eq!(d.render(), src);
         assert!(EnvDoc::parse("# ageseal: key=K\n").is_err());
     }

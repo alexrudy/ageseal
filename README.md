@@ -1,7 +1,7 @@
 # ageseal
 
 Commit secrets in `.env` and TOML files. Keys, comments and layout stay readable;
-string values are encrypted. Unchanged values keep identical ciphertext, so
+string values you mark with `seal:` are encrypted. Unchanged values keep identical ciphertext, so
 `git diff` shows exactly which secrets changed.
 
 ```
@@ -22,14 +22,26 @@ cargo install --path .
 
 ```sh
 ageseal keygen                       # writes ~/.config/ageseal/key.txt, prints your public key
-ageseal encrypt -i .env              # encrypt every plaintext value (to your own key by default)
+ageseal encrypt -i .env              # encrypt every marked value (to your own key by default)
 ageseal edit .env                    # decrypt into $EDITOR, re-encrypt on save
 ageseal decrypt .env                 # print plaintext
 ageseal exec .env -- ./server        # run with the variables set; nothing written to disk
-ageseal check .env config.toml       # exit 1 if anything is plaintext (pre-commit / CI)
+ageseal check .env config.toml       # exit 1 if anything awaits encryption (pre-commit / CI)
 ```
 
-Adding a value: append `NEW=value` in plaintext and run `ageseal encrypt -i`, or use `edit`.
+Adding a secret: append `NEW=seal:value` and run `ageseal encrypt -i`, or use `edit`.
+
+### What gets encrypted
+
+By default, only values starting with `seal:`. **A secret you forget to mark stays
+in plaintext, and `check` cannot detect it.**
+
+`edit` and `decrypt -i` put the marker back on decrypted values; `decrypt` (to
+stdout) and `exec` remove it. Only one marker is removed, so `seal:seal:x` stores
+the literal `seal:x`. Remove the marker in `edit` to make a value plaintext.
+
+To encrypt every string value instead, use `ageseal encrypt --all -i FILE`. The
+file remembers this (`mode=all`), including after `decrypt -i`.
 
 ### Teams
 
@@ -66,8 +78,8 @@ whitespace before `#`. Multi-line values must be written with `\n`. Untouched
 lines are kept byte-for-byte; decrypted values may come back with different
 quoting.
 
-**TOML**: every string value at any depth (tables, arrays, inline tables, arrays
-of tables) is encrypted. Numbers, booleans and dates stay plaintext; to encrypt
+**TOML**: string values at any depth (tables, arrays, inline tables, arrays
+of tables) can be encrypted. Numbers, booleans and dates stay plaintext; to encrypt
 one, store it as a string. Comments and formatting are preserved. Metadata is a
 `[_ageseal]` table.
 

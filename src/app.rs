@@ -13,19 +13,23 @@ use crate::model::*;
 use crate::tomlfile::TomlDoc;
 
 const USAGE: &str = "\
-ageseal: keep secrets in .env and TOML files; keys stay readable, string values are encrypted
+ageseal: keep secrets in .env and TOML files; keys stay readable, marked string values are encrypted
+
+Mark a value to encrypt it by prefixing it with seal: (e.g. PASSWORD=seal:hunter2).
 
 USAGE:
   ageseal keygen [-o FILE|-]               create an age identity (default: ~/.config/ageseal/key.txt)
-  ageseal encrypt [-i] [-r AGE1...]... [--rotate] FILE
-                                           encrypt plaintext values (already-encrypted ones are kept)
+  ageseal encrypt [-i] [--all] [-r AGE1...]... [--rotate] FILE
+                                           encrypt marked values (already-encrypted ones are kept)
   ageseal decrypt [-i] FILE                print the plaintext file (or rewrite it with -i)
-  ageseal edit [-r AGE1...]... FILE        open the decrypted file in $VISUAL/$EDITOR, re-encrypt on save
+  ageseal edit [--all] [-r AGE1...]... FILE
+                                           open the decrypted file in $VISUAL/$EDITOR, re-encrypt on save
   ageseal exec FILE -- COMMAND [ARGS...]   run COMMAND with the env file's variables set
-  ageseal check FILE...                    exit 1 if any file has plaintext string values
+  ageseal check FILE...                    exit 1 if any file has values still waiting to be encrypted
 
 OPTIONS:
   -i, --in-place        rewrite FILE instead of printing to stdout
+      --all             encrypt every string value, not just marked ones (remembered in the file)
   -r, --recipient KEY   encrypt to this age public key (repeatable); replaces the file's recipient list.
                         Default: the file's existing recipients, else your own public key
       --rotate          generate a new data key and re-encrypt every value (do this after removing someone)
@@ -46,6 +50,7 @@ enum Format {
 struct Opts {
     in_place: bool,
     rotate: bool,
+    all: bool,
     recipients: Vec<String>,
     format: Option<Format>,
     output: Option<String>,
@@ -105,6 +110,7 @@ fn parse_opts(args: &[String]) -> Result<Opts> {
             }
             "-i" | "--in-place" => o.in_place = true,
             "--rotate" => o.rotate = true,
+            "--all" => o.all = true,
             "-r" | "--recipient" => o.recipients.push(val(a)?),
             "-o" | "--output" => o.output = Some(val(a)?),
             "-f" | "--format" => {
@@ -188,12 +194,21 @@ fn require(ids: Option<&Identities>) -> Result<&Identities> {
 
 // ---------------------------------------------------------------- core
 
-/// Encrypt every plaintext string value in `doc`.
+/// Encrypt the marked plaintext values in `doc`, or all of them in `all` mode.
 ///
 /// Keeps the existing data key (and its wrapped form) unless `rotate` is set
 /// or the recipients change, so re-sealing an unchanged file is a no-op.
-fn seal(doc: &mut dyn Doc, explicit: &[String], rotate: bool, ids: Option<&Identities>) -> Result<()> {
-    let meta = doc.meta()?;
+fn seal(
+    doc: &mut dyn Doc,
+    explicit: &[String],
+    rotate: bool,
+    all: bool,
+    ids: Option<&Identities>,
+) -> Result<()> {
+    let previous = doc.meta()?;
+    let was_all = previous.as_ref().is_some_and(|m| m.all);
+    let all = all || was_all;
+    let meta = previous.and_then(|m| m.sealed);
     let recipients = if !explicit.is_empty() {
         explicit.to_vec()
     } else if let Some(m) = &meta {
@@ -226,7 +241,12 @@ fn seal(doc: &mut dyn Doc, explicit: &[String], rotate: bool, ids: Option<&Ident
 
     doc.visit_strings(&mut |path, v| {
         if !crypto::is_encrypted(v) {
-            return key.encrypt_value(path, v).map(Some);
+            // In a file already in `all` mode, "seal:" is just part of the value.
+            let marked = if was_all { None } else { v.strip_prefix(MARKER) };
+            return match marked.or(all.then_some(v)) {
+                Some(plain) => key.encrypt_value(path, plain).map(Some),
+                None => Ok(None),
+            };
         }
         let old = old_key.as_ref().ok_or_else(|| {
             err(format!(
@@ -256,27 +276,48 @@ fn seal(doc: &mut dyn Doc, explicit: &[String], rotate: bool, ids: Option<&Ident
         );
     }
     doc.set_meta(Some(&Meta {
-        recipients,
-        key: wrapped,
+        all,
+        sealed: Some(Sealed {
+            recipients,
+            key: wrapped,
+        }),
     }));
     Ok(())
 }
 
-/// Decrypt every encrypted value and drop the metadata.
-fn unseal(doc: &mut dyn Doc, ids: Option<&Identities>) -> Result<()> {
-    let meta = doc
-        .meta()?
-        .ok_or_else(|| err("file is not encrypted (no ageseal metadata)"))?;
-    let key = DataKey::unwrap(&meta.key, require(ids)?)?;
+/// Decrypt every encrypted value and drop the key and recipients.
+///
+/// With `keep_markers`, the result can be sealed again: marked files get
+/// `seal:` back on decrypted values, and `all` files keep their mode.
+/// Without it, the result is what a program should consume.
+fn unseal(doc: &mut dyn Doc, ids: Option<&Identities>, keep_markers: bool) -> Result<()> {
+    let (all, sealed) = match doc.meta()? {
+        Some(Meta { all, sealed: Some(s) }) => (all, s),
+        _ => return Err(err("file is not encrypted (no ageseal key)")),
+    };
+    let key = DataKey::unwrap(&sealed.key, require(ids)?)?;
+    if !keep_markers && !all {
+        strip_markers(doc)?; // not yet encrypted
+    }
     doc.visit_strings(&mut |path, v| {
-        if crypto::is_encrypted(v) {
-            key.decrypt_value(path, v).map(Some)
-        } else {
-            Ok(None)
+        if !crypto::is_encrypted(v) {
+            return Ok(None);
         }
+        let plain = key.decrypt_value(path, v)?;
+        Ok(Some(if keep_markers && !all {
+            format!("{MARKER}{plain}")
+        } else {
+            plain
+        }))
     })?;
-    doc.set_meta(None);
+    let stub = Meta { all, sealed: None };
+    doc.set_meta((keep_markers && all).then_some(&stub));
     Ok(())
+}
+
+/// Remove one `seal:` prefix from each value that has one.
+fn strip_markers(doc: &mut dyn Doc) -> Result<()> {
+    doc.visit_strings(&mut |_, v| Ok(v.strip_prefix(MARKER).map(str::to_string)))
 }
 
 // ---------------------------------------------------------------- commands
@@ -313,7 +354,15 @@ fn encrypt(o: &Opts) -> Result<i32> {
     let path = one_file(o)?;
     let ids = load_identities()?;
     let mut doc = parse_doc(format_for(o, path), &read(path)?)?;
-    seal(doc.as_mut(), &o.recipients, o.rotate, ids.as_ref())?;
+    seal(doc.as_mut(), &o.recipients, o.rotate, o.all, ids.as_ref())?;
+    let mut found = false;
+    doc.visit_strings(&mut |_, v| {
+        found |= crypto::is_encrypted(v);
+        Ok(None)
+    })?;
+    if !found {
+        eprintln!("ageseal: warning: nothing encrypted; prefix values with {MARKER} or use --all");
+    }
     emit(o, path, &doc.render())
 }
 
@@ -321,7 +370,7 @@ fn decrypt(o: &Opts) -> Result<i32> {
     let path = one_file(o)?;
     let ids = load_identities()?;
     let mut doc = parse_doc(format_for(o, path), &read(path)?)?;
-    unseal(doc.as_mut(), ids.as_ref())?;
+    unseal(doc.as_mut(), ids.as_ref(), o.in_place)?;
     emit(o, path, &doc.render())
 }
 
@@ -341,13 +390,16 @@ fn check(o: &Opts) -> Result<i32> {
     let mut ok = true;
     for path in &o.files {
         let mut doc = parse_doc(format_for(o, path), &read(path)?)?;
-        if doc.meta()?.is_none() {
-            println!("{path}: not encrypted (no ageseal metadata)");
-            ok = false;
-            continue;
-        }
+        let all = match doc.meta()? {
+            Some(Meta { all, sealed: Some(_) }) => all,
+            _ => {
+                println!("{path}: not encrypted (no ageseal key)");
+                ok = false;
+                continue;
+            }
+        };
         doc.visit_strings(&mut |p, v| {
-            if !crypto::is_encrypted(v) {
+            if !crypto::is_encrypted(v) && (all || v.starts_with(MARKER)) {
                 println!("{path}: {} is plaintext", display_path(p));
                 ok = false;
             }
@@ -366,9 +418,13 @@ fn exec(o: &Opts) -> Result<i32> {
         return Err(err("usage: ageseal exec FILE -- COMMAND [ARGS...]"));
     };
     let mut doc = EnvDoc::parse(&read(path)?)?;
-    if doc.meta()?.is_some() {
-        let ids = load_identities()?;
-        unseal(&mut doc, ids.as_ref())?;
+    match doc.meta()? {
+        Some(Meta { sealed: Some(_), .. }) => {
+            let ids = load_identities()?;
+            unseal(&mut doc, ids.as_ref(), false)?;
+        }
+        Some(Meta { all: true, .. }) => {}
+        _ => strip_markers(&mut doc)?,
     }
     let mut cmd = Command::new(prog);
     cmd.args(args).envs(doc.vars());
@@ -393,8 +449,8 @@ fn edit(o: &Opts) -> Result<i32> {
     let original = if exists { read(path)? } else { String::new() };
     let mut doc = parse_doc(fmt, &original)?;
     let meta = doc.meta()?;
-    if meta.is_some() {
-        unseal(doc.as_mut(), ids.as_ref())?;
+    if meta.as_ref().is_some_and(|m| m.sealed.is_some()) {
+        unseal(doc.as_mut(), ids.as_ref(), true)?;
     } else if exists && !original.trim().is_empty() {
         return Err(err(format!(
             "{path} is not encrypted yet; run `ageseal encrypt -i {path}` first"
@@ -407,14 +463,14 @@ fn edit(o: &Opts) -> Result<i32> {
     loop {
         run_editor(&tmp.path)?;
         let edited = fs::read_to_string(&tmp.path)?;
-        if exists && edited == plaintext && o.recipients.is_empty() {
+        if exists && edited == plaintext && o.recipients.is_empty() && !o.all {
             eprintln!("ageseal: no changes");
             return Ok(0);
         }
         let result = (|| -> Result<String> {
             let mut d = parse_doc(fmt, &edited)?;
             d.set_meta(meta.as_ref());
-            seal(d.as_mut(), &o.recipients, false, ids.as_ref())?;
+            seal(d.as_mut(), &o.recipients, false, o.all, ids.as_ref())?;
             Ok(d.render())
         })();
         match result {

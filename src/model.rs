@@ -43,9 +43,21 @@ pub fn display_path(path: &[Seg]) -> String {
     s
 }
 
+/// Prefix on a plaintext value that asks for it to be encrypted.
+pub const MARKER: &str = "seal:";
+
 /// What a sealed file stores besides its values.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Meta {
+    /// Encrypt every string value, not only those marked with [`MARKER`].
+    pub all: bool,
+    /// `None` only for a decrypted `all` file, which keeps its mode so that
+    /// re-encrypting it doesn't silently leave everything in plaintext.
+    pub sealed: Option<Sealed>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Sealed {
     /// age recipients (public keys) the data key is wrapped for.
     pub recipients: Vec<String>,
     /// base64 of the age-encrypted data key.
