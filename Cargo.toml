@@ -1,0 +1,20 @@
+[package]
+name = "ageseal"
+version = "0.1.0"
+edition = "2024"
+description = "Keep secrets in .env and TOML files: keys stay readable, string values are encrypted with age + AES-SIV"
+license = "MIT OR Apache-2.0"
+rust-version = "1.88"  # let-chains
+
+[dependencies]
+age = "0.11"          # wraps the per-file data key for each recipient
+aes-siv = "0.7"       # deterministic AEAD for values (unchanged value => unchanged ciphertext)
+base64 = "0.22"
+getrandom = "0.3"
+toml_edit = "0.22"    # format/comment-preserving TOML
+zeroize = "1"
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true
