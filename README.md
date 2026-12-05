@@ -47,8 +47,13 @@ file remembers this (`mode=all`), including after `decrypt -i`.
 
 ```sh
 ageseal encrypt -i -r age1me... -r age1alice... .env   # set the recipient list
+ageseal encrypt -i -R ~/.config/ageseal/key.txt -R team.pub .env   # same, from key files
 ageseal encrypt -i -r age1me... --rotate .env          # remove someone: new data key
 ```
+
+`-R` takes an identity file (only its public key is used) or a file of public
+keys, one per line. As with `-r`, the result replaces the recipient list, so
+include your own key.
 
 Anyone can create a file for others with just their public keys (`-r`) and no
 identity of their own. Changing an existing file needs an identity that is a

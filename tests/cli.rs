@@ -286,6 +286,34 @@ fn all_mode_survives_in_place_decryption() {
     assert!(!t.read(".env").contains("A=one"));
 }
 
+#[test]
+fn recipients_from_key_files() {
+    let t = Env::new("keyfiles");
+    let me = t.keygen("me");
+    t.keygen("bob");
+    t.write("team.pub", &format!("# me\n{me}\n"));
+    t.write(".env", "A=seal:one\n");
+    let args = [
+        "encrypt",
+        "-i",
+        "-R",
+        "team.pub",
+        "-R",
+        "cfg_bob/ageseal/key.txt",
+        ".env",
+    ];
+    t.ok("nobody", &args);
+    assert!(!t.read(".env").contains("AGE-SECRET-KEY"));
+    for who in ["me", "bob"] {
+        assert_eq!(t.ok(who, &["decrypt", ".env"]), "A=one\n");
+    }
+
+    // A bad line is reported without echoing it.
+    t.write("bad.key", "AGE-SECRET-KEY-1OOPS\n");
+    let e = t.fails("me", &["encrypt", "-R", "bad.key", ".env"]);
+    assert!(e.contains("bad.key: line 1") && !e.contains("OOPS"));
+}
+
 fn make_executable(p: &Path) {
     #[cfg(unix)]
     {

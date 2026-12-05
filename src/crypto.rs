@@ -142,6 +142,30 @@ impl Identities {
     }
 }
 
+/// Public keys from a key file: each line is either a public key or a secret
+/// identity (as written by `keygen`), from which the public key is derived.
+/// Errors never quote the line, since it may hold a secret.
+pub fn recipients_from_file(text: &str) -> Result<Vec<String>> {
+    let mut out = Vec::new();
+    for (n, line) in text.lines().enumerate() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        if let Ok(id) = age::pq::Identity::from_str(line) {
+            out.push(id.to_public().to_string());
+        } else if parse_recipient(line).is_ok() {
+            out.push(line.to_string());
+        } else {
+            return Err(err(format!("line {}: not an age public key or identity", n + 1)));
+        }
+    }
+    if out.is_empty() {
+        return Err(err("file contains no keys"));
+    }
+    Ok(out)
+}
+
 /// Returns (secret key, public key).
 pub fn generate_identity() -> (String, String) {
     let id = age::pq::Identity::generate();

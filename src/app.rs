@@ -19,10 +19,10 @@ Mark a value to encrypt it by prefixing it with seal: (e.g. PASSWORD=seal:hunter
 
 USAGE:
   ageseal keygen [-o FILE|-]               create an age identity (default: ~/.config/ageseal/key.txt)
-  ageseal encrypt [-i] [--all] [-r AGE1...]... [--rotate] FILE
+  ageseal encrypt [-i] [--all] [-r AGE1...]... [-R KEYFILE]... [--rotate] FILE
                                            encrypt marked values (already-encrypted ones are kept)
   ageseal decrypt [-i] FILE                print the plaintext file (or rewrite it with -i)
-  ageseal edit [--all] [-r AGE1...]... FILE
+  ageseal edit [--all] [-r AGE1...]... [-R KEYFILE]... FILE
                                            open the decrypted file in $VISUAL/$EDITOR, re-encrypt on save
   ageseal exec FILE -- COMMAND [ARGS...]   run COMMAND with the env file's variables set
   ageseal check FILE...                    exit 1 if any file has values still waiting to be encrypted
@@ -32,6 +32,9 @@ OPTIONS:
       --all             encrypt every string value, not just marked ones (remembered in the file)
   -r, --recipient KEY   encrypt to this age public key (repeatable); replaces the file's recipient list.
                         Default: the file's existing recipients, else your own public key
+  -R, --recipients-file FILE
+                        like -r, reading keys from FILE: an identity file from keygen (only its public
+                        key is used) or a list of public keys. Repeatable, and combines with -r
       --rotate          generate a new data key and re-encrypt every value (do this after removing someone)
   -f, --format FMT      env or toml (default: by extension, .toml => toml, otherwise env)
   -o, --output FILE     keygen output path, or - for stdout
@@ -52,6 +55,7 @@ struct Opts {
     rotate: bool,
     all: bool,
     recipients: Vec<String>,
+    recipient_files: Vec<String>,
     format: Option<Format>,
     output: Option<String>,
     files: Vec<String>,
@@ -78,7 +82,11 @@ fn run(args: &[String]) -> Result<i32> {
         print!("{USAGE}");
         return Ok(0);
     }
-    let o = parse_opts(rest)?;
+    let mut o = parse_opts(rest)?;
+    for file in &o.recipient_files {
+        let keys = crypto::recipients_from_file(&read(file)?).map_err(|e| err(format!("{file}: {e}")))?;
+        o.recipients.extend(keys);
+    }
     match cmd.as_str() {
         "keygen" => keygen(&o),
         "encrypt" => encrypt(&o),
@@ -112,6 +120,7 @@ fn parse_opts(args: &[String]) -> Result<Opts> {
             "--rotate" => o.rotate = true,
             "--all" => o.all = true,
             "-r" | "--recipient" => o.recipients.push(val(a)?),
+            "-R" | "--recipients-file" => o.recipient_files.push(val(a)?),
             "-o" | "--output" => o.output = Some(val(a)?),
             "-f" | "--format" => {
                 o.format = Some(match val(a)?.as_str() {
