@@ -13,6 +13,7 @@ base64 = "0.23"
 getrandom = "0.4"
 toml_edit = "0.25"    # format/comment-preserving TOML
 zeroize = "1"
+clap = { version = "4.6.10", features = ["derive"] }
 
 [profile.release]
 lto = true

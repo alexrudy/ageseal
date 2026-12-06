@@ -1,5 +1,4 @@
-//! Command-line interface. Hand-rolled argument parsing keeps dependencies to
-//! the crypto and TOML crates.
+//! Command-line interface.
 
 use std::env;
 use std::fs;
@@ -7,46 +6,111 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use clap::{Args, Parser, Subcommand, ValueEnum};
+
 use crate::crypto::{self, DataKey, Identities};
 use crate::envfile::EnvDoc;
 use crate::model::*;
 use crate::tomlfile::TomlDoc;
 
-const USAGE: &str = "\
-ageseal: keep secrets in .env and TOML files; keys stay readable, marked string values are encrypted
-
-Mark a value to encrypt it by prefixing it with seal: (e.g. PASSWORD=seal:hunter2).
-
-USAGE:
-  ageseal keygen [-o FILE|-]               create an age identity (default: ~/.config/ageseal/key.txt)
-  ageseal encrypt [-i] [--all] [-r AGE1...]... [-R KEYFILE]... [--rotate] FILE
-                                           encrypt marked values (already-encrypted ones are kept)
-  ageseal decrypt [-i] FILE                print the plaintext file (or rewrite it with -i)
-  ageseal edit [--all] [-r AGE1...]... [-R KEYFILE]... FILE
-                                           open the decrypted file in $VISUAL/$EDITOR, re-encrypt on save
-  ageseal exec FILE -- COMMAND [ARGS...]   run COMMAND with the env file's variables set
-  ageseal check FILE...                    exit 1 if any file has values still waiting to be encrypted
-
-OPTIONS:
-  -i, --in-place        rewrite FILE instead of printing to stdout
-      --all             encrypt every string value, not just marked ones (remembered in the file)
-  -r, --recipient KEY   encrypt to this age public key (repeatable); replaces the file's recipient list.
-                        Default: the file's existing recipients, else your own public key
-  -R, --recipients-file FILE
-                        like -r, reading keys from FILE: an identity file from keygen (only its public
-                        key is used) or a list of public keys. Repeatable, and combines with -r
-      --rotate          generate a new data key and re-encrypt every value (do this after removing someone)
-  -f, --format FMT      env or toml (default: by extension, .toml => toml, otherwise env)
-  -o, --output FILE     keygen output path, or - for stdout
-
-IDENTITY (secret key) lookup, first match wins:
-  $AGESEAL_KEY (the key itself), $AGESEAL_KEY_FILE, $XDG_CONFIG_HOME/ageseal/key.txt, ~/.config/ageseal/key.txt
-";
-
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, ValueEnum)]
 enum Format {
     Env,
     Toml,
+}
+
+/// Keep secrets in .env and TOML files; keys stay readable, marked string values are encrypted.
+///
+/// Mark a value to encrypt it by prefixing it with seal: (e.g. PASSWORD=seal:hunter2).
+#[derive(Parser)]
+#[command(
+    name = "ageseal",
+    version,
+    after_help = "\
+IDENTITY (secret key) lookup, first match wins:
+  $AGESEAL_KEY (the key itself), $AGESEAL_KEY_FILE, $XDG_CONFIG_HOME/ageseal/key.txt, ~/.config/ageseal/key.txt"
+)]
+struct Cli {
+    #[command(subcommand)]
+    command: Cmd,
+}
+
+#[derive(Subcommand)]
+enum Cmd {
+    /// Create an age identity (default: ~/.config/ageseal/key.txt)
+    Keygen {
+        /// Write the identity to this path, or - for stdout
+        #[arg(short, long, value_name = "FILE")]
+        output: Option<String>,
+    },
+    /// Encrypt marked values (already-encrypted ones are kept)
+    Encrypt {
+        #[command(flatten)]
+        common: Common,
+        #[command(flatten)]
+        seal: SealArgs,
+        /// Rewrite FILE instead of printing to stdout
+        #[arg(short, long)]
+        in_place: bool,
+        /// Generate a new data key and re-encrypt every value (do this after removing someone)
+        #[arg(long)]
+        rotate: bool,
+    },
+    /// Print the plaintext file (or rewrite it with -i)
+    Decrypt {
+        #[command(flatten)]
+        common: Common,
+        /// Rewrite FILE instead of printing to stdout
+        #[arg(short, long)]
+        in_place: bool,
+    },
+    /// Open the decrypted file in $VISUAL/$EDITOR, re-encrypt on save
+    Edit {
+        #[command(flatten)]
+        common: Common,
+        #[command(flatten)]
+        seal: SealArgs,
+    },
+    /// Run COMMAND with the env file's variables set
+    Exec {
+        /// env or toml (default: by extension, .toml => toml, otherwise env)
+        #[arg(short, long, value_enum)]
+        format: Option<Format>,
+        file: String,
+        #[arg(last = true, required = true, value_name = "COMMAND")]
+        command: Vec<String>,
+    },
+    /// Exit 1 if any file has values still waiting to be encrypted
+    Check {
+        /// env or toml (default: by extension, .toml => toml, otherwise env)
+        #[arg(short, long, value_enum)]
+        format: Option<Format>,
+        #[arg(required = true)]
+        files: Vec<String>,
+    },
+}
+
+#[derive(Args)]
+struct Common {
+    /// env or toml (default: by extension, .toml => toml, otherwise env)
+    #[arg(short, long, value_enum)]
+    format: Option<Format>,
+    file: String,
+}
+
+#[derive(Args)]
+struct SealArgs {
+    /// Encrypt every string value, not just marked ones (remembered in the file)
+    #[arg(long)]
+    all: bool,
+    /// Encrypt to this age public key (repeatable); replaces the file's recipient list.
+    /// Default: the file's existing recipients, else your own public key
+    #[arg(short, long = "recipient", value_name = "KEY")]
+    recipients: Vec<String>,
+    /// Like -r, reading keys from FILE: an identity file from keygen (only its public key
+    /// is used) or a list of public keys. Repeatable, and combines with -r
+    #[arg(short = 'R', long = "recipients-file", value_name = "FILE")]
+    recipient_files: Vec<String>,
 }
 
 #[derive(Default)]
@@ -62,9 +126,26 @@ struct Opts {
     command: Vec<String>,
 }
 
+impl Opts {
+    fn common(c: Common) -> Self {
+        Opts {
+            format: c.format,
+            files: vec![c.file],
+            ..Default::default()
+        }
+    }
+
+    fn sealing(mut self, s: SealArgs) -> Self {
+        self.all = s.all;
+        self.recipients = s.recipients;
+        self.recipient_files = s.recipient_files;
+        self
+    }
+}
+
 pub fn main() {
-    let args: Vec<String> = env::args().skip(1).collect();
-    match run(&args) {
+    let cli = Cli::parse();
+    match run(cli) {
         Ok(code) => std::process::exit(code),
         Err(e) => {
             eprintln!("ageseal: {e}");
@@ -73,69 +154,26 @@ pub fn main() {
     }
 }
 
-fn run(args: &[String]) -> Result<i32> {
-    let Some((cmd, rest)) = args.split_first() else {
-        eprint!("{USAGE}");
-        return Ok(2);
+fn run(cli: Cli) -> Result<i32> {
+    let (cmd, mut o): (fn(&Opts) -> Result<i32>, Opts) = match cli.command {
+        Cmd::Keygen { output } => (keygen, Opts { output, ..Default::default() }),
+        Cmd::Encrypt { common, seal, in_place, rotate } => (
+            encrypt,
+            Opts { in_place, rotate, ..Opts::common(common) }.sealing(seal),
+        ),
+        Cmd::Decrypt { common, in_place } => (decrypt, Opts { in_place, ..Opts::common(common) }),
+        Cmd::Edit { common, seal } => (edit, Opts::common(common).sealing(seal)),
+        Cmd::Exec { format, file, command } => (
+            exec,
+            Opts { format, files: vec![file], command, ..Default::default() },
+        ),
+        Cmd::Check { format, files } => (check, Opts { format, files, ..Default::default() }),
     };
-    if matches!(cmd.as_str(), "-h" | "--help" | "help") {
-        print!("{USAGE}");
-        return Ok(0);
-    }
-    let mut o = parse_opts(rest)?;
     for file in &o.recipient_files {
         let keys = crypto::recipients_from_file(&read(file)?).map_err(|e| err(format!("{file}: {e}")))?;
         o.recipients.extend(keys);
     }
-    match cmd.as_str() {
-        "keygen" => keygen(&o),
-        "encrypt" => encrypt(&o),
-        "decrypt" => decrypt(&o),
-        "edit" => edit(&o),
-        "exec" => exec(&o),
-        "check" => check(&o),
-        "--version" | "-V" => {
-            println!("ageseal {}", env!("CARGO_PKG_VERSION"));
-            Ok(0)
-        }
-        other => Err(err(format!("unknown command {other:?} (see ageseal --help)"))),
-    }
-}
-
-fn parse_opts(args: &[String]) -> Result<Opts> {
-    let mut o = Opts::default();
-    let mut it = args.iter().enumerate();
-    while let Some((i, a)) = it.next() {
-        let mut val = |name: &str| {
-            it.next()
-                .map(|(_, v)| v.clone())
-                .ok_or_else(|| err(format!("{name} needs a value")))
-        };
-        match a.as_str() {
-            "--" => {
-                o.command = args[i + 1..].to_vec();
-                break;
-            }
-            "-i" | "--in-place" => o.in_place = true,
-            "--rotate" => o.rotate = true,
-            "--all" => o.all = true,
-            "-r" | "--recipient" => o.recipients.push(val(a)?),
-            "-R" | "--recipients-file" => o.recipient_files.push(val(a)?),
-            "-o" | "--output" => o.output = Some(val(a)?),
-            "-f" | "--format" => {
-                o.format = Some(match val(a)?.as_str() {
-                    "env" => Format::Env,
-                    "toml" => Format::Toml,
-                    f => return Err(err(format!("unknown format {f:?} (env or toml)"))),
-                })
-            }
-            s if s.starts_with('-') && s != "-" => {
-                return Err(err(format!("unknown option {s:?} (see ageseal --help)")));
-            }
-            _ => o.files.push(a.clone()),
-        }
-    }
-    Ok(o)
+    cmd(&o)
 }
 
 fn one_file(o: &Opts) -> Result<&str> {
