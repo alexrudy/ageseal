@@ -156,18 +156,56 @@ pub fn main() {
 
 fn run(cli: Cli) -> Result<i32> {
     let (cmd, mut o): (fn(&Opts) -> Result<i32>, Opts) = match cli.command {
-        Cmd::Keygen { output } => (keygen, Opts { output, ..Default::default() }),
-        Cmd::Encrypt { common, seal, in_place, rotate } => (
+        Cmd::Keygen { output } => (
+            keygen,
+            Opts {
+                output,
+                ..Default::default()
+            },
+        ),
+        Cmd::Encrypt {
+            common,
+            seal,
+            in_place,
+            rotate,
+        } => (
             encrypt,
-            Opts { in_place, rotate, ..Opts::common(common) }.sealing(seal),
+            Opts {
+                in_place,
+                rotate,
+                ..Opts::common(common)
+            }
+            .sealing(seal),
         ),
-        Cmd::Decrypt { common, in_place } => (decrypt, Opts { in_place, ..Opts::common(common) }),
+        Cmd::Decrypt { common, in_place } => (
+            decrypt,
+            Opts {
+                in_place,
+                ..Opts::common(common)
+            },
+        ),
         Cmd::Edit { common, seal } => (edit, Opts::common(common).sealing(seal)),
-        Cmd::Exec { format, file, command } => (
+        Cmd::Exec {
+            format,
+            file,
+            command,
+        } => (
             exec,
-            Opts { format, files: vec![file], command, ..Default::default() },
+            Opts {
+                format,
+                files: vec![file],
+                command,
+                ..Default::default()
+            },
         ),
-        Cmd::Check { format, files } => (check, Opts { format, files, ..Default::default() }),
+        Cmd::Check { format, files } => (
+            check,
+            Opts {
+                format,
+                files,
+                ..Default::default()
+            },
+        ),
     };
     for file in &o.recipient_files {
         let keys = crypto::recipients_from_file(&read(file)?).map_err(|e| err(format!("{file}: {e}")))?;

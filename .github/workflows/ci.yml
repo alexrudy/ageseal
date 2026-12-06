@@ -1,0 +1,72 @@
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+name: CI
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  lints:
+    name: Lints
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo fmt --all -- --check
+      - run: cargo clippy --all-targets -- -D warnings
+
+  test:
+    name: Tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test --locked
+
+  artifact:
+    name: Build binary
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --release --locked --target x86_64-unknown-linux-gnu
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ageseal-x86_64-unknown-linux-gnu
+          path: target/x86_64-unknown-linux-gnu/release/ageseal
+          if-no-files-found: error
+          retention-days: 1
+
+  publish:
+    name: Publish
+    if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-latest
+    needs: [lints, test, artifact]
+    # Lets the job ask GitHub for an OIDC token, which it trades with Bastion.
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: ageseal-x86_64-unknown-linux-gnu
+          path: dist
+      # Artifacts don't keep the executable bit.
+      - run: chmod +x dist/ageseal
+      - uses: alexrudy/bintainer-publisher@main
+        with:
+          bintainer-url: https://bin.alexrudy.net
+          bastion-url: https://bastion.alexrudy.net
+          client-id: bintainer-ci
+          platform: x86_64-unknown-linux-gnu
+          package: ageseal
+          binaries: |
+            dist/ageseal
