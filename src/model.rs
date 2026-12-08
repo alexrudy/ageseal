@@ -28,6 +28,9 @@ impl Seg {
 
 /// Human-readable path for error messages, e.g. `db.replicas[0].password`.
 pub fn display_path(path: &[Seg]) -> String {
+    if path.is_empty() {
+        return "file contents".to_string();
+    }
     let mut s = String::new();
     for seg in path {
         match seg {

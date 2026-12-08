@@ -12,7 +12,7 @@
 
 use crate::model::*;
 
-const META_PREFIX: &str = "# ageseal:";
+pub const META_PREFIX: &str = "# ageseal:";
 
 struct Entry {
     /// Everything before the value, e.g. `export KEY = `.

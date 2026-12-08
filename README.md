@@ -2,7 +2,7 @@
 
 Commit secrets in `.env` and TOML files. Keys, comments and layout stay readable;
 string values you mark with `seal:` are encrypted. Unchanged values keep identical ciphertext, so
-`git diff` shows exactly which secrets changed.
+`git diff` shows exactly which secrets changed. PEM files are encrypted whole.
 
 ```
 # ageseal: recipient=age1ql3z7hjy54pw3hyww5ayyfg7zqgvc7w3j2elw8zmrj2kg5sfn9aqmcac8p
@@ -88,7 +88,20 @@ of tables) can be encrypted. Numbers, booleans and dates stay plaintext; to encr
 one, store it as a string. Comments and formatting are preserved. Metadata is a
 `[_ageseal]` table.
 
-Files ending in `.toml` are TOML; everything else is env. Override with `-f`.
+**PEM**: the whole file is encrypted as one value, so there are no markers and
+`--all` is unnecessary. Certificate chains, surrounding text and line endings
+come back byte-for-byte. The input must be UTF-8 text (not DER). The result is
+the metadata lines followed by an `AGESEAL ENCRYPTED FILE` block. `exec` is not
+supported.
+
+```sh
+ageseal encrypt -i server.pem            # encrypt
+ageseal decrypt server.pem               # print the original
+ageseal encrypt -f pem -i server.key     # other extensions need -f pem
+```
+
+Files ending in `.toml` are TOML, files ending in `.pem` are PEM, and everything
+else is env. Override with `-f`.
 
 ## Design
 

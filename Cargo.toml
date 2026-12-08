@@ -2,7 +2,7 @@
 name = "ageseal"
 version = "0.1.0"
 edition = "2024"
-description = "Keep secrets in .env and TOML files: keys stay readable, string values are encrypted with age + AES-SIV"
+description = "Keep secrets in .env, TOML and PEM files, encrypted with age + AES-SIV; .env and TOML keys stay readable"
 license = "MIT OR Apache-2.0"
 rust-version = "1.100"
 
