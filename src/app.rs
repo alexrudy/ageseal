@@ -11,17 +11,20 @@ use clap::{Args, Parser, Subcommand, ValueEnum};
 use crate::crypto::{self, DataKey, Identities};
 use crate::envfile::EnvDoc;
 use crate::model::*;
+use crate::pemfile::PemDoc;
 use crate::tomlfile::TomlDoc;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, ValueEnum)]
 enum Format {
     Env,
     Toml,
+    Pem,
 }
 
-/// Keep secrets in .env and TOML files; keys stay readable, marked string values are encrypted.
+/// Keep secrets in .env, TOML and PEM files.
 ///
-/// Mark a value to encrypt it by prefixing it with seal: (e.g. PASSWORD=seal:hunter2).
+/// In .env and TOML files, keys stay readable; mark a value to encrypt it by prefixing it with
+/// seal: (e.g. PASSWORD=seal:hunter2). PEM files are always encrypted whole.
 #[derive(Parser)]
 #[command(
     name = "ageseal",
@@ -73,7 +76,7 @@ enum Cmd {
     },
     /// Run COMMAND with the env file's variables set
     Exec {
-        /// env or toml (default: by extension, .toml => toml, otherwise env)
+        /// File format (default: by extension, .toml => toml, .pem => pem, otherwise env)
         #[arg(short, long, value_enum)]
         format: Option<Format>,
         file: String,
@@ -82,7 +85,7 @@ enum Cmd {
     },
     /// Exit 1 if any file has values still waiting to be encrypted
     Check {
-        /// env or toml (default: by extension, .toml => toml, otherwise env)
+        /// File format (default: by extension, .toml => toml, .pem => pem, otherwise env)
         #[arg(short, long, value_enum)]
         format: Option<Format>,
         #[arg(required = true)]
@@ -92,7 +95,7 @@ enum Cmd {
 
 #[derive(Args)]
 struct Common {
-    /// env or toml (default: by extension, .toml => toml, otherwise env)
+    /// File format (default: by extension, .toml => toml, .pem => pem, otherwise env)
     #[arg(short, long, value_enum)]
     format: Option<Format>,
     file: String,
@@ -225,6 +228,8 @@ fn one_file(o: &Opts) -> Result<&str> {
 fn format_for(o: &Opts, path: &str) -> Format {
     o.format.unwrap_or(if path.ends_with(".toml") {
         Format::Toml
+    } else if path.ends_with(".pem") {
+        Format::Pem
     } else {
         Format::Env
     })
@@ -234,6 +239,7 @@ fn parse_doc(fmt: Format, text: &str) -> Result<Box<dyn Doc>> {
     Ok(match fmt {
         Format::Env => Box::new(EnvDoc::parse(text)?),
         Format::Toml => Box::new(TomlDoc::parse(text)?),
+        Format::Pem => Box::new(PemDoc::parse(text)?),
     })
 }
 
@@ -543,7 +549,11 @@ fn edit(o: &Opts) -> Result<i32> {
     }
     let plaintext = doc.render();
 
-    let tmp = TempFile::create(if fmt == Format::Toml { ".toml" } else { ".env" })?;
+    let tmp = TempFile::create(match fmt {
+        Format::Env => ".env",
+        Format::Toml => ".toml",
+        Format::Pem => ".pem",
+    })?;
     fs::write(&tmp.path, &plaintext)?;
     loop {
         run_editor(&tmp.path)?;

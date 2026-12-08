@@ -314,6 +314,64 @@ fn recipients_from_key_files() {
     assert!(e.contains("bad.key: line 1") && !e.contains("OOPS"));
 }
 
+#[test]
+fn pem_whole_file_roundtrip() {
+    let t = Env::new("pem");
+    t.keygen("me");
+    let bob = t.keygen("bob");
+    // Not a real key. CRLF and no final newline must survive.
+    let src = "subject=test\r\n-----BEGIN PRIVATE KEY-----\r\nbm90IGEga2V5\r\n-----END PRIVATE KEY-----";
+    for (file, format) in [("k.pem", &[][..]), ("server.key", &["-f", "pem"][..])] {
+        let run = |who: &str, args: &[&str]| t.ok(who, &[args, format, &[file]].concat());
+        t.write(file, src);
+        assert_eq!(
+            t.run("me", &[&["check"], format, &[file]].concat()).status.code(),
+            Some(1)
+        );
+
+        run("me", &["encrypt", "-i"]);
+        let sealed = t.read(file);
+        assert!(!sealed.contains("PRIVATE KEY") && !sealed.contains("subject"));
+        run("me", &["check"]);
+        run("me", &["encrypt", "-i"]);
+        assert_eq!(t.read(file), sealed);
+        assert_eq!(run("me", &["decrypt"]), src);
+
+        run("me", &["encrypt", "-i", "--rotate", "-r", &bob]);
+        assert_ne!(t.read(file), sealed);
+        assert_eq!(run("bob", &["decrypt"]), src);
+
+        run("bob", &["decrypt", "-i"]);
+        assert_eq!(t.read(file), src);
+    }
+}
+
+#[test]
+fn pem_edit() {
+    let t = Env::new("pem-edit");
+    t.keygen("me");
+    t.write("k.pem", "seal:one\n");
+    t.ok("me", &["encrypt", "-i", "k.pem"]);
+    // A leading "seal:" is content, not a marker.
+    assert_eq!(t.ok("me", &["decrypt", "k.pem"]), "seal:one\n");
+    let before = t.read("k.pem");
+
+    let script = t.path("ed.sh");
+    fs::write(&script, "#!/bin/sh\necho two >> \"$1\"\n").unwrap();
+    make_executable(&script);
+    let o = Command::new(env!("CARGO_BIN_EXE_ageseal"))
+        .args(["edit", "k.pem"])
+        .current_dir(&t.dir)
+        .env("XDG_CONFIG_HOME", t.path("cfg_me"))
+        .env("EDITOR", &script)
+        .env_remove("VISUAL")
+        .output()
+        .unwrap();
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    assert_ne!(t.read("k.pem"), before);
+    assert_eq!(t.ok("me", &["decrypt", "k.pem"]), "seal:one\ntwo\n");
+}
+
 fn make_executable(p: &Path) {
     #[cfg(unix)]
     {
